@@ -28,8 +28,12 @@ param(
 )
 
 Write-Host "# ============================="
-Write-Host "# V3.4.3 : 10.11.2026"
+Write-Host "# V3.4.4 : 10.12.2026"
 Write-Host "# ============================="
+
+# v3.4.4 : 10.12.2026
+# - PowerShell 4 (Windows Server 2012 R2 sans WMF 5) : extraction des zips par .NET quand Expand-Archive
+#   est absent (paquet et modules des outils), plus de syntaxe ::new()
 
 # v3.4.3 : 10.11.2026
 # - DC detecte par son role reel dans le domaine (DomainRole 4/5) et non par la seule presence du role AD DS :
@@ -301,6 +305,32 @@ function Resolve-ToolsPath {
     return $null
 }
 
+# Extraction d'un zip : Expand-Archive (PowerShell 5+) ou, sous PowerShell 4 (Windows Server 2012 R2 sans
+# WMF 5), extraction par .NET, entrée par entrée et en écrasant les fichiers existants
+function Expand-ZipFile([string]$Path, [string]$Destination) {
+    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+        Expand-Archive -LiteralPath $Path -DestinationPath $Destination -Force -ErrorAction Stop
+        return
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $sep = [string][System.IO.Path]::DirectorySeparatorChar
+    $root = [System.IO.Path]::GetFullPath($Destination).TrimEnd('\', '/') + $sep
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($e in $zip.Entries) {
+            $target = [System.IO.Path]::GetFullPath(($root + ($e.FullName -replace '[\\/]', $sep)))
+            if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "chemin hors destination dans le zip : $($e.FullName)" }
+            if ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\')) {
+                New-Item -ItemType Directory -Path $target -Force | Out-Null
+                continue
+            }
+            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $target, $true)
+        }
+    } finally { $zip.Dispose() }
+}
+
 function Test-PinnedFile {
     param(
         [Parameter(Mandatory=$true)][string]$RelativePath,
@@ -355,7 +385,7 @@ function Import-ToolManifest {
 # Le JSON est la source du moteur auto-mre (page XWiki) ; le HTML reste le rapport local.
 $script:Mre = [ordered]@{
     schema        = 'dfi-mre/1'
-    scriptVersion = '3.4.3'
+    scriptVersion = '3.4.4'
     generatedAt   = (Get-Date).ToUniversalTime().ToString('o')
     host          = $env:COMPUTERNAME
     # USERDNSDOMAIN est vide sous le compte System (NinjaOne) : domaine lu sur la machine
@@ -2072,7 +2102,7 @@ function Initialize-PinnedModules {
         if (-not $zip) { continue }
         try {
             $dest = if ($m.ModuleRoot) { $root } else { Join-Path $root $m.Name }
-            Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force -ErrorAction Stop
+            Expand-ZipFile -Path $zip -Destination $dest
         } catch {
             Write-HostSafe "# Extraction impossible pour $($m.Name) : $($_.Exception.Message)"
         }
@@ -2226,7 +2256,7 @@ function Get-WinADLastBackup {
         [string[]] $Domains
     )
 
-    $NameUsed = [System.Collections.Generic.List[string]]::new()
+    $NameUsed = New-Object 'System.Collections.Generic.List[string]'
     [DateTime] $CurrentDate = Get-Date
 
     if (-not $Domains) {

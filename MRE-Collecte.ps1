@@ -51,6 +51,32 @@ function Get-WinHttpProxyUri {
     return $server
 }
 
+# Extraction d'un zip : Expand-Archive (PowerShell 5+) ou, sous PowerShell 4 (Windows Server 2012 R2 sans
+# WMF 5), extraction par .NET, entree par entree et en ecrasant les fichiers existants
+function Expand-ZipFile([string]$Path, [string]$Destination) {
+    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+        Expand-Archive -LiteralPath $Path -DestinationPath $Destination -Force -ErrorAction Stop
+        return
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $sep = [string][System.IO.Path]::DirectorySeparatorChar
+    $root = [System.IO.Path]::GetFullPath($Destination).TrimEnd('\', '/') + $sep
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($e in $zip.Entries) {
+            $target = [System.IO.Path]::GetFullPath(($root + ($e.FullName -replace '[\\/]', $sep)))
+            if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "chemin hors destination dans le zip : $($e.FullName)" }
+            if ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\')) {
+                New-Item -ItemType Directory -Path $target -Force | Out-Null
+                continue
+            }
+            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $target, $true)
+        }
+    } finally { $zip.Dispose() }
+}
+
 function Install-Bundle {
     $work = Join-Path $env:TEMP ("mre-bundle-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work -Force | Out-Null
@@ -68,7 +94,7 @@ function Install-Bundle {
         if ($h -ne $BundleHash) { throw "empreinte du paquet inattendue : $h" }
 
         $x = Join-Path $work 'x'
-        Expand-Archive -Path $zip -DestinationPath $x -Force
+        Expand-ZipFile -Path $zip -Destination $x
         if (-not (Test-Path (Join-Path $x $ScriptName)) -or -not (Test-Path (Join-Path $x 'tools\manifest.json'))) {
             throw "contenu du paquet incomplet"
         }
